@@ -1,0 +1,82 @@
+//@version=6
+indicator("A-X Regime Protocol Switcher (XAUUSD)", overlay=true, max_labels_count=200)
+
+// --- Inputs ---
+grpRegime = "A-X Regime & Indicators"
+adxLen      = input.int(14, "ADX Length", minval=1, group=grpRegime)
+adxTrendMin = input.float(25.0, "1H ADX Trend Threshold", minval=1.0, group=grpRegime)
+wrLen       = input.int(14, "Williams %R Length", minval=1, group=grpRegime)
+wrOverbought= input.float(-10.0, "Williams %R Overbought", maxval=0.0, group=grpRegime)
+wrOversold  = input.float(-90.0, "Williams %R Oversold", maxval=0.0, group=grpRegime)
+
+grpDiv = "Divergence & MFI"
+showDiv     = input.bool(true, "Detect Oscillator Divergence", group=grpDiv)
+pivLeft     = input.int(3, "Pivot Left Bars", minval=1, group=grpDiv)
+pivRight    = input.int(2, "Pivot Right Bars", minval=1, group=grpDiv)
+
+// --- 1H Regime Context ---
+adx1H = request.security(syminfo.tickerid, "60", ta.rma(ta.dm_plus(14), adxLen), lookahead=barmerge.lookahead_off)
+wr1H  = request.security(syminfo.tickerid, "60", ta.wpr(wrLen), lookahead=barmerge.lookahead_off)
+
+// --- Current / Execution Timeframe Metrics ---
+wrCurr = ta.wpr(wrLen)
+
+// MFI regime color classification (Volume / Exhaustion / Fakeout / Breakout)
+volAvg = ta.sma(volume, 20)
+isHighVol = volume > volAvg * 1.25
+priceRange = high - low
+avgRange = ta.sma(priceRange, 20)
+mfiColor = priceRange > avgRange * 1.35 and not isHighVol ? "BLUE_FAKEOUT" :
+           priceRange > avgRange * 1.20 and not isHighVol ? "BROWN_EXHAUSTION" :
+           isHighVol and close > open ? "GREEN_VOLUME" :
+           isHighVol and close < open ? "PINK_BREAKOUT" : "GREEN_VOLUME"
+
+// --- Pivot Divergence Detection on Williams %R ---
+phPrice = ta.pivothigh(high, pivLeft, pivRight)
+plPrice = ta.pivotlow(low, pivLeft, pivRight)
+phWr    = ta.pivothigh(wrCurr, pivLeft, pivRight)
+plWr    = ta.pivothigh(wrCurr, pivLeft, pivRight)
+
+var float lastPhPrice = na
+var float lastPhWr    = na
+var float lastPlPrice = na
+var float lastPlWr    = na
+
+bearDiv = false
+bullDiv = false
+
+if not na(phPrice) and not na(phWr)
+    if not na(lastPhPrice) and not na(lastPhWr)
+        if phPrice > lastPhPrice and phWr < lastPhWr
+            bearDiv := true
+    lastPhPrice := phPrice
+    lastPhWr    := phWr
+
+if not na(plPrice) and not na(plWr)
+    if not na(lastPlPrice) and not na(lastPlWr)
+        if plPrice < lastPlPrice and plWr > lastPlWr
+            bullDiv := true
+    lastPlPrice := plPrice
+    lastPlWr    := plWr
+
+// --- Regime Switcher & Signal Triggers ---
+isTrendRegime = adx1H >= adxTrendMin
+xhookBuy  = (not isTrendRegime) and (wr1H <= wrOversold + 5.0) and ta.crossover(wrCurr, wrOversold)
+xhookSell = (not isTrendRegime) and (wr1H >= wrOverbought - 5.0) and ta.crossunder(wrCurr, wrOverbought)
+
+apexBuy   = isTrendRegime and (close > ta.highest(high[1], 10)) and (close > open)
+apexSell  = isTrendRegime and (close < ta.lowest(low[1], 10)) and (close < open)
+
+buySignal  = xhookBuy or apexBuy
+sellSignal = xhookSell or apexSell
+
+plotshape(buySignal, title="A-X BUY", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small, text="BUY")
+plotshape(sellSignal, title="A-X SELL", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small, text="SELL")
+
+if showDiv and bullDiv
+    label.new(bar_index - pivRight, low[pivRight], "BULL_DIV", style=label.style_label_up, color=color.new(color.teal, 20), textcolor=color.white, size=size.tiny)
+if showDiv and bearDiv
+    label.new(bar_index - pivRight, high[pivRight], "BEAR_DIV", style=label.style_label_down, color=color.new(color.maroon, 20), textcolor=color.white, size=size.tiny)
+
+alertcondition(buySignal, title="A-X BUY Signal", message="XAUUSD BUY signal on A-X Regime Protocol")
+alertcondition(sellSignal, title="A-X SELL Signal", message="XAUUSD SELL signal on A-X Regime Protocol")
