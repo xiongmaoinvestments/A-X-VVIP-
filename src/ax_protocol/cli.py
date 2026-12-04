@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from .gatekeeper import evaluate_signal
+from .gatekeeper import evaluate_signal_gate
 from .market_feed import fetch_xauusd_price
 from .models import SignalAlert
 from .outlook_engine import (
     build_market_snapshot,
     check_news_window,
-    list_holidays_for_date,
     resolve_structure_targets,
     self_adjust_outlook_state,
     should_attach_snapshot,
@@ -21,260 +22,65 @@ from .telegram_sender import (
     dispatch_with_sticker,
     format_market_snapshot,
     format_next_signal_prompt,
-    format_progress_alert,
     format_signal_message,
     format_status_notice,
 )
-from .tracker import (
-    evaluate_price_progress,
-    load_active_trades,
-    register_trade_from_signal,
-    save_active_trades,
-)
+from .tracker import create_tracked_trade, evaluate_active_trades
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
-DEFAULT_OUTLOOK = ROOT_DIR / "config" / "outlook_state.json"
-DEFAULT_TRADES = ROOT_DIR / "config" / "active_trades.json"
+DEFAULT_STATE_PATH = Path("config/outlook_state.json")
+DEFAULT_TRADES_PATH = Path("config/active_trades.json")
 
 
-def _load_json(path: Path) -> Dict[str, Any]:
+def _load_json(path: Path, fallback: Dict[str, Any]) -> Dict[str, Any]:
+    if not path.exists():
+        return fallback
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _save_json(path: Path, payload: Dict[str, Any]) -> None:
+def _save_json(path: Path, data: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _get_now(now_gmt: str | None) -> datetime:
-    if now_gmt:
-        return datetime.fromisoformat(now_gmt.replace("Z", "+00:00")).astimezone(timezone.utc)
-    return datetime.now(timezone.utc)
+def _resolve_price(explicit_price: Optional[float]) -> tuple[float, str]:
+    if explicit_price is not None:
+        return float(explicit_price), "manual"
+    return fetch_xauusd_price()
 
 
-def _apply_self_adjust(
-    outlook_path: Path,
-    outlook: Dict[str, Any],
-    now_dt: datetime,
-    observed_price: float | None = None,
-) -> tuple[Dict[str, Any], list[str]]:
-    adjusted, changes = self_adjust_outlook_state(outlook, now_gmt=now_dt, observed_price=observed_price)
-    if changes:
-        _save_json(outlook_path, adjusted)
-    return adjusted, changes
-
-
-def cmd_signal(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw_outlook = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    quote = fetch_xauusd_price(raw_outlook, explicit_price=args.entry, dry_run=args.dry_run)
-    outlook, _ = _apply_self_adjust(outlook_path, raw_outlook, now_dt, quote.price)
-    direction = args.direction.upper()
-
-    tp1, tp2, tp3, tp4 = resolve_structure_targets(
-        direction=direction,  # type: ignore[arg-type]
-        entry=quote.price,
-        sl=args.sl,
-        outlook_state=outlook,
-        tp1=args.tp1,
-        tp2=args.tp2,
-        tp3=args.tp3,
-        tp4=args.tp4,
+def _attach_outlook_if_needed(
+    snap,
+    include_outlook: bool,
+    force_outlook: bool,
+    dry_run: bool,
+    photo_source: str = "",
+) -> Optional[Dict[str, Any]]:
+    if not include_outlook and not force_outlook:
+        return None
+    if not should_attach_snapshot(snap, force=force_outlook):
+        return {"skipped": True, "reason": "No major catalyst or boundary condition active"}
+    text = format_market_snapshot(snap)
+    return dispatch_with_sticker(
+        "MARKET_OUTLOOK",
+        text,
+        dry_run=dry_run,
+        photo_source=photo_source or None,
     )
 
-    default_rule = outlook.get("tp_structure_defaults", {}).get(
-        "default_exit_rule",
-        "close 50% & move SL to BE at TP1; trail SL on 5M structure",
-    )
 
-    alert = SignalAlert(
-        symbol="XAUUSD",
-        direction=direction,  # type: ignore[arg-type]
-        engine=args.engine.upper(),  # type: ignore[arg-type]
-        entry=quote.price,
-        zone_low=args.zone_low,
-        zone_high=args.zone_high,
-        sl=args.sl,
-        tp1=tp1,
-        tp2=tp2,
-        tp3=tp3,
-        tp4_open=tp4,
-        exit_rule=args.exit_rule or default_rule,
-        adx_1h=args.adx_1h,
-        divergence=args.divergence,
-        post_news_reentry=args.post_news_reentry,
-        timestamp_gmt=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
-
-    trades_path = Path(args.trades_file)
-    existing_trades = load_active_trades(trades_path)
-
-    allowed, reason, is_reentry = evaluate_signal(
-        alert, outlook, now_gmt=now_dt, existing_trades=existing_trades
-    )
-    if not allowed:
-        print(f"BLOCKED: {reason}")
-        return 1
-
-    alert.post_news_reentry = is_reentry
-    msg = format_signal_message(alert)
-    res = dispatch_with_sticker("ENTRY", msg, dry_run=args.dry_run)
-    output: Dict[str, Any] = {"quote": quote.__dict__, "signal": res}
-
-    if args.include_outlook:
-        snap = build_market_snapshot(
-            alert.entry, outlook, now_gmt=now_dt, adx_1h=alert.adx_1h, source=quote.source
-        )
-        if should_attach_snapshot(snap, force=args.force_outlook):
-            snap_msg = format_market_snapshot(snap)
-            output["outlook"] = dispatch_with_sticker("MARKET_OUTLOOK", snap_msg, dry_run=args.dry_run)
-
-    print(json.dumps(output, indent=2))
-
-    if args.track:
-        trade_id = f"AX-{int(now_dt.timestamp())}"
-        existing_trades.append(
-            register_trade_from_signal(alert, trade_id, opened_at_gmt=alert.timestamp_gmt)
-        )
-        save_active_trades(trades_path, existing_trades)
-
-    return 0
-
-
-def cmd_tick(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw_outlook = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    quote = fetch_xauusd_price(raw_outlook, explicit_price=args.price, dry_run=args.dry_run)
-    outlook, _ = _apply_self_adjust(outlook_path, raw_outlook, now_dt, quote.price)
-    trades_path = Path(args.trades_file)
-    trades = load_active_trades(trades_path)
-    updated_trades = []
-    sent = []
-
-    for t in trades:
-        t, events = evaluate_price_progress(t, quote.price, now_gmt=now_dt)
-        for ev in events:
-            text = format_progress_alert(ev, t)
-            res = dispatch_with_sticker(ev, text, dry_run=args.dry_run)
-            sent.append({"trade_id": t.trade_id, "event": ev, "result": res})
-        updated_trades.append(t)
-
-    save_active_trades(trades_path, updated_trades)
-    out: Dict[str, Any] = {"quote": quote.__dict__, "alerts_sent": sent}
-
-    if sent and args.include_outlook:
-        snap = build_market_snapshot(quote.price, outlook, now_gmt=now_dt, source=quote.source)
-        if should_attach_snapshot(snap, force=args.force_outlook):
-            out["outlook"] = dispatch_with_sticker(
-                "MARKET_OUTLOOK", format_market_snapshot(snap), dry_run=args.dry_run
-            )
-
-    print(json.dumps(out, indent=2))
-    return 0
-
-
-def cmd_prompt_next(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw_outlook = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    mid_zone = (args.zone_low + args.zone_high) / 2.0
-    quote = fetch_xauusd_price(raw_outlook, explicit_price=args.price, dry_run=args.dry_run)
-    ref_price = args.price if args.price is not None else mid_zone
-    outlook, _ = _apply_self_adjust(outlook_path, raw_outlook, now_dt, ref_price)
-    msg = format_next_signal_prompt(
-        "XAUUSD", args.direction.upper(), args.zone_low, args.zone_high
-    )
-    res = dispatch_with_sticker("NEXT_SIGNAL", msg, dry_run=args.dry_run)
-    out: Dict[str, Any] = {"quote": quote.__dict__, "next_prompt": res}
-
-    if args.include_outlook:
-        snap = build_market_snapshot(ref_price, outlook, now_gmt=now_dt, source=quote.source)
-        if should_attach_snapshot(snap, force=args.force_outlook):
-            out["outlook"] = dispatch_with_sticker(
-                "MARKET_OUTLOOK", format_market_snapshot(snap), dry_run=args.dry_run
-            )
-
-    print(json.dumps(out, indent=2))
-    return 0
-
-
-def cmd_outlook(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw_outlook = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    quote = fetch_xauusd_price(raw_outlook, explicit_price=args.price, dry_run=args.dry_run)
-    outlook, _ = _apply_self_adjust(outlook_path, raw_outlook, now_dt, quote.price)
-    snap = build_market_snapshot(
-        quote.price, outlook, now_gmt=now_dt, adx_1h=args.adx_1h, source=quote.source
-    )
-
-    if not should_attach_snapshot(snap, force=args.force):
-        print(json.dumps({"quote": quote.__dict__, "posted": False, "reason": "Mid-range normal flow"}, indent=2))
-        return 0
-
-    msg = format_market_snapshot(snap)
-    res = dispatch_with_sticker("MARKET_OUTLOOK", msg, dry_run=args.dry_run)
-    print(json.dumps({"quote": quote.__dict__, "posted": True, "result": res}, indent=2))
-    return 0
-
-
-def cmd_check_calendar(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw_outlook = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    quote = fetch_xauusd_price(raw_outlook, explicit_price=args.price, dry_run=args.dry_run)
-    outlook, _ = _apply_self_adjust(outlook_path, raw_outlook, now_dt, quote.price)
-    status, reason = check_news_window(now_dt, outlook)
-    holidays = list_holidays_for_date(now_dt.strftime("%Y-%m-%d"), outlook)
-    notices = []
-
-    if status == "BLACKOUT":
-        txt = format_status_notice("NEWS_BLACKOUT", f"Quiet window — {reason}")
-        notices.append(dispatch_with_sticker("NEWS_BLACKOUT", txt, dry_run=args.dry_run))
-    elif status == "POST_NEWS_REENTRY":
-        txt = format_status_notice(
-            "POST_NEWS_REENTRY", "Post-release re-entry window open once volatility settles."
-        )
-        notices.append(
-            dispatch_with_sticker("POST_NEWS_REENTRY", txt, dry_run=args.dry_run)
-        )
-
-    for h in holidays:
-        txt = format_status_notice("HOLIDAY_ADVISORY", f"Holiday / thin liquidity — {h}")
-        notices.append(
-            dispatch_with_sticker("HOLIDAY_ADVISORY", txt, dry_run=args.dry_run)
-        )
-
-    print(json.dumps({"quote": quote.__dict__, "status": status, "holidays": holidays, "notices": notices}, indent=2))
-    return 0
-
-
-def cmd_adjust(args: argparse.Namespace) -> int:
-    outlook_path = Path(args.outlook)
-    raw = _load_json(outlook_path)
-    now_dt = _get_now(args.now_gmt)
-    quote = fetch_xauusd_price(raw, explicit_price=args.price, dry_run=args.dry_run)
-    adjusted, changes = self_adjust_outlook_state(raw, now_gmt=now_dt, observed_price=quote.price)
-    if changes:
-        _save_json(outlook_path, adjusted)
-    print(json.dumps({"quote": quote.__dict__, "adjusted": bool(changes), "changes": changes}, indent=2))
-    return 0
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="A-X Regime Protocol CLI")
-    parser.add_argument("--outlook", default=str(DEFAULT_OUTLOOK))
-    parser.add_argument("--trades-file", default=str(DEFAULT_TRADES))
-    parser.add_argument("--now-gmt", default=None)
-    parser.add_argument("--dry-run", action="store_true")
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="ax-protocol", description="A-X Regime Protocol XAUUSD dispatcher")
+    parser.add_argument("--dry-run", action="store_true", help="Format and evaluate without sending to Telegram")
+    parser.add_argument("--state-file", default=str(DEFAULT_STATE_PATH), help="Path to outlook_state.json")
+    parser.add_argument("--trades-file", default=str(DEFAULT_TRADES_PATH), help="Path to active_trades.json")
+    parser.add_argument("--photo", default="", help="Optional path or URL to TradingView chart screenshot")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_sig = sub.add_parser("signal", help="Dispatch a BUY or SELL XAUUSD signal")
+    # 1. signal
+    p_sig = sub.add_parser("signal", help="Validate and dispatch a trade signal")
     p_sig.add_argument("--direction", required=True, choices=["BUY", "SELL", "buy", "sell"])
-    p_sig.add_argument("--engine", default="APEX_RUNNER", choices=["APEX_RUNNER", "XHOOK"])
+    p_sig.add_argument("--engine", default="AUTO", choices=["AUTO", "XHOOK", "APEX_RUNNER", "auto", "xhook", "apex_runner"])
     p_sig.add_argument("--entry", type=float, default=None)
     p_sig.add_argument("--zone-low", type=float, required=True)
     p_sig.add_argument("--zone-high", type=float, required=True)
@@ -283,56 +89,204 @@ def build_parser() -> argparse.ArgumentParser:
     p_sig.add_argument("--tp2", type=float, default=None)
     p_sig.add_argument("--tp3", type=float, default=None)
     p_sig.add_argument("--tp4", type=float, default=None)
-    p_sig.add_argument("--exit-rule", default=None)
-    p_sig.add_argument("--adx-1h", type=float, default=20.0)
-    p_sig.add_argument(
-        "--divergence",
-        default=None,
-        choices=["BULL_DIV", "BEAR_DIV", "HIDDEN_BULL", "HIDDEN_BEAR"],
-    )
+    p_sig.add_argument("--divergence", default="NONE")
     p_sig.add_argument("--post-news-reentry", action="store_true")
-    p_sig.add_argument("--track", action="store_true")
     p_sig.add_argument("--include-outlook", action="store_true")
     p_sig.add_argument("--force-outlook", action="store_true")
-    p_sig.set_defaults(func=cmd_signal)
+    p_sig.add_argument("--track", action="store_true")
 
-    p_tick = sub.add_parser("tick", help="Update active trades with current XAUUSD price")
+    # 2. tick
+    p_tick = sub.add_parser("tick", help="Evaluate active trades against live or provided price")
     p_tick.add_argument("--price", type=float, default=None)
     p_tick.add_argument("--include-outlook", action="store_true")
     p_tick.add_argument("--force-outlook", action="store_true")
-    p_tick.set_defaults(func=cmd_tick)
 
-    p_next = sub.add_parser("next-prompt", help="Send next-signal heads-up alert")
+    # 3. next-prompt
+    p_next = sub.add_parser("next-prompt", help="Send next setup watch prompt")
     p_next.add_argument("--direction", required=True, choices=["BUY", "SELL", "buy", "sell"])
     p_next.add_argument("--zone-low", type=float, required=True)
     p_next.add_argument("--zone-high", type=float, required=True)
     p_next.add_argument("--price", type=float, default=None)
     p_next.add_argument("--include-outlook", action="store_true")
     p_next.add_argument("--force-outlook", action="store_true")
-    p_next.set_defaults(func=cmd_prompt_next)
 
-    p_out = sub.add_parser("outlook", help="Post a clean chart-style XAUUSD snapshot when warranted")
+    # 4. outlook
+    p_out = sub.add_parser("outlook", help="Dispatch market outlook snapshot")
     p_out.add_argument("--price", type=float, default=None)
-    p_out.add_argument("--adx-1h", type=float, default=20.0)
     p_out.add_argument("--force", action="store_true")
-    p_out.set_defaults(func=cmd_outlook)
 
-    p_cal = sub.add_parser("check-calendar", help="Check release blackout, re-entry, and holidays")
+    # 5. check-calendar
+    p_cal = sub.add_parser("check-calendar", help="Check macro blackout/re-entry status")
     p_cal.add_argument("--price", type=float, default=None)
-    p_cal.set_defaults(func=cmd_check_calendar)
 
-    p_adj = sub.add_parser("adjust", help="Self-adjust blackout windows and key levels")
+    # 6. adjust
+    p_adj = sub.add_parser("adjust", help="Run self-adjustment on outlook state")
     p_adj.add_argument("--price", type=float, default=None)
-    p_adj.set_defaults(func=cmd_adjust)
 
-    return parser
+    args = parser.parse_args(argv)
+    now_gmt = datetime.now(timezone.utc)
+    state_path = Path(args.state_file)
+    trades_path = Path(args.trades_file)
+    photo_source = (args.photo or os.getenv("CHART_IMAGE_PATH", "")).strip()
 
+    state = _load_json(state_path, {"key_levels": {"support": [], "resistance": []}, "blackout_windows_gmt": []})
+    trades_doc = _load_json(trades_path, {"trades": []})
 
-def main() -> int:
-    parser = build_parser()
-    args = parser.parse_args()
-    return args.func(args)
+    if args.command == "adjust":
+        obs_price, src = _resolve_price(args.price)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
+        if not args.dry_run:
+            _save_json(state_path, updated_state)
+        print(json.dumps({"ok": True, "price": obs_price, "source": src, "changes": changes}, indent=2))
+        return 0
+
+    if args.command == "check-calendar":
+        obs_price, src = _resolve_price(args.price)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
+        if not args.dry_run and changes:
+            _save_json(state_path, updated_state)
+        status, detail = check_news_window(now_gmt, updated_state)
+        if status in ("BLACKOUT", "POST_NEWS_REENTRY"):
+            notice = format_status_notice(status, detail)
+            res = dispatch_with_sticker(status, notice, dry_run=args.dry_run)
+            print(json.dumps({"ok": True, "status": status, "detail": detail, "dispatched": res}, indent=2))
+        else:
+            print(json.dumps({"ok": True, "status": status, "detail": detail, "price": obs_price, "source": src}, indent=2))
+        return 0
+
+    if args.command == "outlook":
+        obs_price, src = _resolve_price(args.price)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
+        if not args.dry_run and changes:
+            _save_json(state_path, updated_state)
+        snap = build_market_snapshot(obs_price, updated_state, now_gmt=now_gmt, source=src)
+        res = _attach_outlook_if_needed(
+            snap,
+            include_outlook=True,
+            force_outlook=args.force,
+            dry_run=args.dry_run,
+            photo_source=photo_source,
+        )
+        print(json.dumps({"ok": True, "snapshot": snap.__dict__, "result": res}, indent=2))
+        return 0
+
+    if args.command == "next-prompt":
+        obs_price, src = _resolve_price(args.price)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
+        if not args.dry_run and changes:
+            _save_json(state_path, updated_state)
+        snap = build_market_snapshot(obs_price, updated_state, now_gmt=now_gmt, source=src)
+        outlook_res = _attach_outlook_if_needed(
+            snap,
+            include_outlook=args.include_outlook,
+            force_outlook=args.force_outlook,
+            dry_run=args.dry_run,
+            photo_source=photo_source,
+        )
+        prompt_text = format_next_signal_prompt("XAUUSD", args.direction, args.zone_low, args.zone_high)
+        res = dispatch_with_sticker("NEXT_SIGNAL", prompt_text, dry_run=args.dry_run)
+        print(json.dumps({"ok": True, "outlook": outlook_res, "next_prompt": res}, indent=2))
+        return 0
+
+    if args.command == "tick":
+        obs_price, src = _resolve_price(args.price)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
+        if not args.dry_run and changes:
+            _save_json(state_path, updated_state)
+        snap = build_market_snapshot(obs_price, updated_state, now_gmt=now_gmt, source=src)
+        outlook_res = _attach_outlook_if_needed(
+            snap,
+            include_outlook=args.include_outlook,
+            force_outlook=args.force_outlook,
+            dry_run=args.dry_run,
+            photo_source=photo_source,
+        )
+        updated_trades, events = evaluate_active_trades(
+            trades_doc.get("trades", []),
+            obs_price,
+            now_gmt=now_gmt,
+            dry_run=args.dry_run,
+        )
+        if not args.dry_run:
+            _save_json(trades_path, {"trades": updated_trades})
+        print(json.dumps({"ok": True, "price": obs_price, "source": src, "outlook": outlook_res, "events": events}, indent=2))
+        return 0
+
+    if args.command == "signal":
+        direction = args.direction.upper()
+        entry_val = float(args.entry) if args.entry is not None else round((args.zone_low + args.zone_high) / 2.0, 2)
+        updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=entry_val)
+        if not args.dry_run and changes:
+            _save_json(state_path, updated_state)
+
+        snap = build_market_snapshot(entry_val, updated_state, now_gmt=now_gmt, source="signal")
+        chosen_engine = snap.recommended_engine if args.engine.upper() == "AUTO" else args.engine.upper()
+
+        decision = evaluate_signal_gate(
+            direction=direction,
+            engine=chosen_engine,
+            entry=entry_val,
+            zone_low=args.zone_low,
+            zone_high=args.zone_high,
+            sl=args.sl,
+            now_gmt=now_gmt,
+            outlook_state=updated_state,
+            active_trades=trades_doc.get("trades", []),
+            post_news_reentry=args.post_news_reentry,
+        )
+        if not decision.allowed:
+            print(json.dumps({"ok": False, "blocked": True, "reason": decision.reason}, indent=2))
+            return 2
+
+        tp1, tp2, tp3, tp4 = resolve_structure_targets(
+            direction=direction,
+            entry=entry_val,
+            sl=args.sl,
+            outlook_state=updated_state,
+            tp1=args.tp1,
+            tp2=args.tp2,
+            tp3=args.tp3,
+            tp4=args.tp4,
+        )
+
+        alert = SignalAlert(
+            symbol="XAUUSD",
+            direction=direction,
+            engine=chosen_engine,
+            entry=entry_val,
+            zone_low=args.zone_low,
+            zone_high=args.zone_high,
+            sl=args.sl,
+            tp1=tp1,
+            tp2=tp2,
+            tp3=tp3,
+            tp4_open=tp4,
+            divergence=args.divergence,
+        )
+
+        outlook_res = _attach_outlook_if_needed(
+            snap,
+            include_outlook=args.include_outlook,
+            force_outlook=args.force_outlook,
+            dry_run=args.dry_run,
+            photo_source=photo_source,
+        )
+
+        msg_text = format_signal_message(alert)
+        sig_res = dispatch_with_sticker("ENTRY", msg_text, dry_run=args.dry_run)
+
+        if args.track:
+            tracked = create_tracked_trade(alert, now_gmt=now_gmt)
+            trades_list = list(trades_doc.get("trades", []))
+            trades_list.append(tracked.__dict__)
+            if not args.dry_run:
+                _save_json(trades_path, {"trades": trades_list})
+
+        print(json.dumps({"ok": True, "outlook": outlook_res, "signal": sig_res}, indent=2))
+        return 0
+
+    return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
