@@ -2,8 +2,8 @@ name: A-X Regime Protocol XAUUSD Signals
 
 on:
   schedule:
-    # Every 15 minutes Monday–Friday (UTC/GMT) to monitor price, calendar windows, and tracked trades
-    - cron: "*/15 * * * 1-5"
+    # Every 5 minutes Monday–Friday (UTC/GMT) for fast price/level/calendar checks
+    - cron: "*/5 * * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -153,15 +153,17 @@ jobs:
             python -m ax_protocol.cli adjust
             python -m ax_protocol.cli check-calendar
 
+            # Only fetch a TradingView chart snapshot if an outlook trigger condition is active
+            SHOULD_CHART=$(python -c "import json; from datetime import datetime, timezone; from pathlib import Path; from ax_protocol.market_feed import fetch_xauusd_price; from ax_protocol.outlook_engine import build_market_snapshot, should_attach_snapshot; p=Path('config/outlook_state.json'); st=json.loads(p.read_text(encoding='utf-8')) if p.exists() else {}; tick=fetch_xauusd_price(st); snap=build_market_snapshot(float(tick.price), st, now_gmt=datetime.now(timezone.utc), source=str(tick.source)); print('1' if should_attach_snapshot(snap, force=False) else '0')" | tr -d '[:space:]')
+
             CHART_FLAG=""
-            if [ -n "${CHART_IMG_API_KEY:-}" ]; then
+            if [ "$SHOULD_CHART" = "1" ] && [ -n "${CHART_IMG_API_KEY:-}" ]; then
               CHART_PATH=$(python -c "from ax_protocol.chart_snapshot import fetch_tradingview_chart; print(fetch_tradingview_chart('/tmp/xauusd_chart.png', symbol='OANDA:XAUUSD', interval='1H') or '')" | tr -d '[:space:]')
               if [ -n "$CHART_PATH" ]; then
                 CHART_FLAG="--photo $CHART_PATH"
               fi
             fi
 
-            # Tick evaluates tracked trades (TP1-TP4 / SL / zone taps) and attaches outlook + chart only when boundary/news catalyst is active
             python -m ax_protocol.cli $CHART_FLAG tick --include-outlook
             exit 0
           fi
