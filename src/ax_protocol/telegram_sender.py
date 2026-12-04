@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Dict, Optional
 import requests
 
 from .models import AlertKind, MarketSnapshot, SignalAlert, TrackedTrade
-from .outlook_engine import sanitize_commentary
+from .outlook_engine import format_outlook_message, sanitize_commentary
 
 DEFAULT_STICKERS: Dict[AlertKind, str] = {
     "ENTRY": os.getenv("TELEGRAM_STICKER_ENTRY", ""),
@@ -23,91 +24,78 @@ DEFAULT_STICKERS: Dict[AlertKind, str] = {
 }
 
 
-def _fmt_price(val: float) -> str:
-    return f"${val:,.2f}"
+def _fmt_num(val: float) -> str:
+    if float(val).is_integer():
+        return f"{int(round(val))}"
+    return f"{val:.2f}".rstrip("0").rstrip(".")
 
 
 def format_signal_message(alert: SignalAlert) -> str:
-    header = "🟢BUY" if alert.direction == "BUY" else "🔴SELL"
-    tp4_suffix = "+" if alert.direction == "BUY" else " or lower"
-    zone_line = f"Zone: {_fmt_price(alert.zone_low)} – {_fmt_price(alert.zone_high)}"
-    clean_rule = sanitize_commentary(alert.exit_rule)
-    tp4_line = f"TP4 / Open: {_fmt_price(alert.tp4_open)}{tp4_suffix} ({clean_rule})"
+    if alert.direction == "BUY":
+        header = "🟢 GOLD BUY ENTRY"
+        tp4_text = f"TP4: {_fmt_num(alert.tp4_open)}+ (50% & BE at TP1)"
+    else:
+        header = "🔴 GOLD SELL ENTRY"
+        tp4_text = f"TP4: {_fmt_num(alert.tp4_open)} or lower (50% & BE at TP1)"
+
+    zone_line = f"@{_fmt_num(alert.zone_low)} - {_fmt_num(alert.zone_high)}"
 
     lines = [
         header,
-        f"Entry: {_fmt_price(alert.entry)}",
         zone_line,
-        f"SL: {_fmt_price(alert.sl)}",
-        f"TP1: {_fmt_price(alert.tp1)}",
-        f"TP2: {_fmt_price(alert.tp2)}",
-        f"TP3: {_fmt_price(alert.tp3)}",
-        tp4_line,
         "",
-        "#Risk management advised‼️‼️",
+        f"🛑 SL: {_fmt_num(alert.sl)}",
+        "",
+        f"TP1: {_fmt_num(alert.tp1)}",
+        f"TP2: {_fmt_num(alert.tp2)}",
+        f"TP3: {_fmt_num(alert.tp3)}",
+        "",
+        tp4_text,
+        "",
+        "‼️ PROPER RISK MANAGEMENT IS KEY ‼️",
     ]
     return "\n".join(lines)
-
-
-def _chart_ladder(price: float, sup: Optional[float], res: Optional[float]) -> str:
-    res_str = _fmt_price(res) if res is not None else "—"
-    sup_str = _fmt_price(sup) if sup is not None else "—"
-    return f"R: {res_str}  ──●──  Spot: {_fmt_price(price)}  ──○──  S: {sup_str}"
 
 
 def format_market_snapshot(snap: MarketSnapshot) -> str:
-    sup_txt = _fmt_price(snap.nearest_support) if snap.nearest_support is not None else "N/A"
-    res_txt = _fmt_price(snap.nearest_resistance) if snap.nearest_resistance is not None else "N/A"
-    zone_label = snap.zone_state.replace("_", " ").title()
-    clean_note = sanitize_commentary(snap.macro_note)
-    clean_detail = sanitize_commentary(snap.news_detail)
-
-    lines = [
-        f"📈 XAUUSD | Chart View ({_fmt_price(snap.price)})",
-        _chart_ladder(snap.price, snap.nearest_support, snap.nearest_resistance),
-        f"Zone: {zone_label} | Support: {sup_txt} | Resistance: {res_txt}",
-        f"Bias: {snap.bias} | Session Status: {snap.news_status} ({clean_detail})",
-    ]
-    if snap.holidays:
-        clean_hol = "; ".join(sanitize_commentary(h) for h in snap.holidays)
-        lines.append(f"Liquidity Note: {clean_hol}")
-    if clean_note:
-        lines.append(f"Market Note: {clean_note}")
-    return "\n".join(lines)
+    return format_outlook_message(snap)
 
 
 def format_progress_alert(kind: AlertKind, trade: TrackedTrade) -> str:
     sym = trade.symbol.upper()
     if kind == "ZONE_TAPPED":
-        return f"🎯 {sym} — Entry zone tapped ({_fmt_price(trade.zone_low)} – {_fmt_price(trade.zone_high)}). Trade active."
+        return f"🎯 {sym} — Price entered zone ({_fmt_num(trade.zone_low)} - {_fmt_num(trade.zone_high)}). Stay sharp."
     if kind == "TP1":
-        return f"💰 {sym} — TP1 hit ({_fmt_price(trade.tp1)}). Close 50% and move SL to breakeven."
+        return f"💰 TP1 HIT — {sym} ({_fmt_num(trade.tp1)}). Book partial & move SL to breakeven."
     if kind == "TP2":
-        return f"🚀 {sym} — TP2 hit ({_fmt_price(trade.tp2)}). Runner active."
+        return f"🚀 TP2 HIT — {sym} ({_fmt_num(trade.tp2)}). Runner active."
     if kind == "TP3":
-        return f"🔥 {sym} — TP3 hit ({_fmt_price(trade.tp3)}). Trail SL on 5M structure."
+        return f"🔥 TP3 HIT — {sym} ({_fmt_num(trade.tp3)}). Trail SL tightly."
     if kind == "TP4":
-        return f"🏆 {sym} — TP4 reached ({_fmt_price(trade.tp4_open)}+). Lock gains or trail runner tightly."
+        return f"🏆 TP4 REACHED — {sym} ({_fmt_num(trade.tp4_open)}). Protect gains."
     if kind == "SL":
-        return f"🛑 {sym} — SL hit ({_fmt_price(trade.sl)}). Flat and waiting for next valid setup."
+        return f"🛑 SL HIT — {sym} ({_fmt_num(trade.sl)}). Stay disciplined and wait for the next setup."
     raise ValueError(f"Unsupported progress alert kind: {kind}")
 
 
 def format_next_signal_prompt(
     symbol: str, direction: str, zone_low: float, zone_high: float
 ) -> str:
-    badge = "🟢BUY" if direction.upper() == "BUY" else "🔴SELL"
-    return f"⏳ {symbol.upper()} — Watching {_fmt_price(zone_low)} – {_fmt_price(zone_high)} for potential {badge} setup."
+    badge = "🟢 BUY" if direction.upper() == "BUY" else "🔴 SELL"
+    return (
+        f"⏳ {symbol.upper()} — Watching {_fmt_num(zone_low)} - {_fmt_num(zone_high)} for a potential {badge} setup.\n"
+        f"Wait for confirmation before entering."
+    )
 
 
 def format_status_notice(kind: AlertKind, detail: str) -> str:
     clean_detail = sanitize_commentary(detail)
     prefix_map = {
-        "NEWS_BLACKOUT": "⚠️ XAUUSD",
-        "POST_NEWS_REENTRY": "🔄 XAUUSD",
-        "HOLIDAY_ADVISORY": "🎄 XAUUSD",
+        "NEWS_BLACKOUT": "⚠️ MARKET NOTICE",
+        "POST_NEWS_REENTRY": "🔄 POST-NEWS UPDATE",
+        "HOLIDAY_ADVISORY": "🗓️ LIQUIDITY NOTICE",
     }
-    prefix = prefix_map.get(kind, "ℹ️ XAUUSD")
+    prefix = prefix_map.get(kind, "ℹ️ MARKET UPDATE")
     return f"{prefix} — {clean_detail}"
 
 
@@ -125,6 +113,40 @@ def send_telegram_message(
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     resp = requests.post(url, json={"chat_id": target_chat, "text": text}, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def send_telegram_photo(
+    photo_source: str,
+    caption: Optional[str] = None,
+    bot_token: Optional[str] = None,
+    chat_id: Optional[str] = None,
+    dry_run: bool = False,
+) -> Dict[str, object]:
+    if not photo_source:
+        return {"ok": True, "skipped": True, "reason": "No photo_source provided"}
+
+    token = bot_token or os.getenv("TELEGRAM_BOT_TOKEN", "")
+    target_chat = chat_id or os.getenv("TELEGRAM_CHAT_ID", "")
+
+    if dry_run or not token or not target_chat:
+        return {"ok": True, "dry_run": True, "photo": photo_source, "caption": caption or ""}
+
+    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    local_path = Path(photo_source)
+    if local_path.exists() and local_path.is_file():
+        data = {"chat_id": target_chat}
+        if caption:
+            data["caption"] = caption
+        with local_path.open("rb") as img_file:
+            resp = requests.post(url, data=data, files={"photo": img_file}, timeout=20)
+    else:
+        payload = {"chat_id": target_chat, "photo": photo_source}
+        if caption:
+            payload["caption"] = caption
+        resp = requests.post(url, json=payload, timeout=20)
+
     resp.raise_for_status()
     return resp.json()
 
@@ -159,8 +181,21 @@ def dispatch_with_sticker(
     bot_token: Optional[str] = None,
     chat_id: Optional[str] = None,
     dry_run: bool = False,
+    photo_source: Optional[str] = None,
 ) -> Dict[str, object]:
-    msg_res = send_telegram_message(text, bot_token=bot_token, chat_id=chat_id, dry_run=dry_run)
+    photo_res = None
+    if photo_source:
+        photo_res = send_telegram_photo(
+            photo_source,
+            caption=text,
+            bot_token=bot_token,
+            chat_id=chat_id,
+            dry_run=dry_run,
+        )
+        msg_res = {"ok": True, "sent_as_photo_caption": True, "photo_result": photo_res}
+    else:
+        msg_res = send_telegram_message(text, bot_token=bot_token, chat_id=chat_id, dry_run=dry_run)
+
     chosen_sticker = sticker_id if sticker_id is not None else DEFAULT_STICKERS.get(kind, "")
     sticker_res = send_telegram_sticker(
         chosen_sticker, bot_token=bot_token, chat_id=chat_id, dry_run=dry_run

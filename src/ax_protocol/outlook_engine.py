@@ -341,6 +341,50 @@ def build_market_snapshot(
     )
 
 
+def format_outlook_message(snap: MarketSnapshot) -> str:
+    sup_txt = f"{snap.nearest_support:,.2f}" if snap.nearest_support is not None else "key support"
+    res_txt = f"{snap.nearest_resistance:,.2f}" if snap.nearest_resistance is not None else "upper resistance"
+    clean_note = sanitize_commentary(snap.macro_note)
+    clean_detail = sanitize_commentary(snap.news_detail)
+
+    if snap.zone_state == "AT_SUPPORT":
+        structure_line = f"Gold is holding near support around {sup_txt} (spot {snap.price:,.2f}), with buyers testing reactions while overhead resistance sits near {res_txt}."
+    elif snap.zone_state == "AT_RESISTANCE":
+        structure_line = f"Gold is testing resistance around {res_txt} (spot {snap.price:,.2f}) after moving up from support near {sup_txt}."
+    elif snap.zone_state == "BREAKOUT_ABOVE":
+        structure_line = f"Gold is pushing above {res_txt} (spot {snap.price:,.2f}), watching continuation and pullbacks toward prior structure."
+    elif snap.zone_state == "BREAKDOWN_BELOW":
+        structure_line = f"Gold is trading below {sup_txt} (spot {snap.price:,.2f}) with sellers pressing lower levels."
+    else:
+        structure_line = f"Gold is moving between support near {sup_txt} and resistance near {res_txt} (spot {snap.price:,.2f})."
+
+    if clean_note:
+        structure_line = f"{structure_line} {clean_note}"
+
+    if snap.news_status == "BLACKOUT":
+        guidance_line = f"High-impact window active ({clean_detail}). Stand aside and avoid new entries until the release settles."
+    elif snap.news_status == "POST_NEWS_REENTRY":
+        guidance_line = f"Post-release settling phase ({clean_detail}). Wait for spreads and candle structure to confirm before acting."
+    else:
+        guidance_line = "We are monitoring price action closely for a high-probability entry. Stay patient and wait for confirmation before executing."
+
+    lines = [
+        "📊 GOLD OUTLOOK – XAUUSD",
+        "",
+        structure_line,
+        "",
+        guidance_line,
+        "",
+        "⚠️ Protect your capital and stay disciplined.",
+    ]
+
+    if snap.holidays:
+        clean_hol = "; ".join(sanitize_commentary(h) for h in snap.holidays)
+        lines.extend(["", f"🗓️ {clean_hol}"])
+
+    return "\n".join(lines)
+
+
 def should_attach_snapshot(
     snapshot: MarketSnapshot, force: bool = False
 ) -> bool:
