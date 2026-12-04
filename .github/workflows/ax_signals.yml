@@ -1,6 +1,9 @@
 name: A-X Regime Protocol XAUUSD Signals
 
 on:
+  schedule:
+    # Every 15 minutes Monday–Friday (UTC/GMT) to monitor price, calendar windows, and tracked trades
+    - cron: "*/15 * * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -106,6 +109,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ax-regime-protocol-xauusd
+  cancel-in-progress: false
+
 jobs:
   run-ax-protocol:
     runs-on: ubuntu-latest
@@ -141,6 +148,23 @@ jobs:
           fi
           PKG_ROOT=$(cd "$(dirname "$CLI_FILE")/.." && pwd)
           export PYTHONPATH="$PKG_ROOT:${PYTHONPATH:-}"
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python -m ax_protocol.cli adjust
+            python -m ax_protocol.cli check-calendar
+
+            CHART_FLAG=""
+            if [ -n "${CHART_IMG_API_KEY:-}" ]; then
+              CHART_PATH=$(python -c "from ax_protocol.chart_snapshot import fetch_tradingview_chart; print(fetch_tradingview_chart('/tmp/xauusd_chart.png', symbol='OANDA:XAUUSD', interval='1H') or '')" | tr -d '[:space:]')
+              if [ -n "$CHART_PATH" ]; then
+                CHART_FLAG="--photo $CHART_PATH"
+              fi
+            fi
+
+            # Tick evaluates tracked trades (TP1-TP4 / SL / zone taps) and attaches outlook + chart only when boundary/news catalyst is active
+            python -m ax_protocol.cli $CHART_FLAG tick --include-outlook
+            exit 0
+          fi
 
           CHART_FLAG=""
           if [ -n "${CHART_IMG_API_KEY:-}" ] && ( [ "${{ inputs.mode }}" = "outlook" ] || [ "${{ inputs.include_outlook }}" = "true" ] || [ "${{ inputs.force_outlook }}" = "true" ] ); then
