@@ -99,12 +99,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install package
-        run: pip install requests
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
 
       - name: Execute A-X Regime Protocol
         env:
-        PYTHONPATH: "src"
+          PYTHONPATH: "src"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GOLDPRICE_API_KEY: ${{ secrets.GOLDPRICE_API_KEY }}
@@ -119,60 +121,72 @@ jobs:
           TELEGRAM_STICKER_SL: ${{ secrets.TELEGRAM_STICKER_SL }}
           TELEGRAM_STICKER_OUTLOOK: ${{ secrets.TELEGRAM_STICKER_OUTLOOK }}
         run: |
+          set -e
           DRY_FLAG=""
-          [ "${{ inputs.dry_run }}" = "true" ] && DRY_FLAG="--dry-run"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
 
           OUTLOOK_FLAG=""
-          [ "${{ inputs.include_outlook }}" = "true" ] && OUTLOOK_FLAG="--include-outlook"
+          if [ "${{ inputs.include_outlook }}" = "true" ]; then
+            OUTLOOK_FLAG="--include-outlook"
+          fi
 
           FORCE_FLAG=""
-          [ "${{ inputs.force_outlook }}" = "true" ] && FORCE_FLAG="--force-outlook"
+          if [ "${{ inputs.force_outlook }}" = "true" ]; then
+            FORCE_FLAG="--force-outlook"
+          fi
 
           PRICE_FLAG=""
-          [ -n "${{ inputs.price }}" ] && PRICE_FLAG="--price ${{ inputs.price }}"
+          if [ -n "${{ inputs.price }}" ]; then
+            PRICE_FLAG="--price ${{ inputs.price }}"
+          fi
 
           ENTRY_FLAG=""
-          [ -n "${{ inputs.entry }}" ] && ENTRY_FLAG="--entry ${{ inputs.entry }}"
+          if [ -n "${{ inputs.entry }}" ]; then
+            ENTRY_FLAG="--entry ${{ inputs.entry }}"
+          fi
 
           if [ "${{ inputs.mode }}" = "signal" ]; then
             TP_FLAGS=""
-            [ -n "${{ inputs.tp1 }}" ] && TP_FLAGS="$TP_FLAGS --tp1 ${{ inputs.tp1 }}"
-            [ -n "${{ inputs.tp2 }}" ] && TP_FLAGS="$TP_FLAGS --tp2 ${{ inputs.tp2 }}"
-            [ -n "${{ inputs.tp3 }}" ] && TP_FLAGS="$TP_FLAGS --tp3 ${{ inputs.tp3 }}"
-            [ -n "${{ inputs.tp4 }}" ] && TP_FLAGS="$TP_FLAGS --tp4 ${{ inputs.tp4 }}"
+            if [ -n "${{ inputs.tp1 }}" ]; then
+              TP_FLAGS="$TP_FLAGS --tp1 ${{ inputs.tp1 }}"
+            fi
+            if [ -n "${{ inputs.tp2 }}" ]; then
+              TP_FLAGS="$TP_FLAGS --tp2 ${{ inputs.tp2 }}"
+            fi
+            if [ -n "${{ inputs.tp3 }}" ]; then
+              TP_FLAGS="$TP_FLAGS --tp3 ${{ inputs.tp3 }}"
+            fi
+            if [ -n "${{ inputs.tp4 }}" ]; then
+              TP_FLAGS="$TP_FLAGS --tp4 ${{ inputs.tp4 }}"
+            fi
 
             DIV_FLAG=""
             if [ "${{ inputs.divergence }}" != "none" ] && [ -n "${{ inputs.divergence }}" ]; then
               DIV_FLAG="--divergence ${{ inputs.divergence }}"
             fi
+
             REENTRY_FLAG=""
             if [ "${{ inputs.post_news_reentry }}" = "true" ]; then
               REENTRY_FLAG="--post-news-reentry"
             fi
-            python -m ax_protocol.cli $DRY_FLAG signal \
-              --direction "${{ inputs.direction }}" \
-              --engine "${{ inputs.engine }}" \
-              $ENTRY_FLAG \
-              --zone-low "${{ inputs.zone_low }}" \
-              --zone-high "${{ inputs.zone_high }}" \
-              --sl "${{ inputs.sl }}" \
-              $TP_FLAGS $DIV_FLAG $REENTRY_FLAG $OUTLOOK_FLAG $FORCE_FLAG --track
+
+            python -m ax_protocol.cli $DRY_FLAG signal --direction "${{ inputs.direction }}" --engine "${{ inputs.engine }}" $ENTRY_FLAG --zone-low "${{ inputs.zone_low }}" --zone-high "${{ inputs.zone_high }}" --sl "${{ inputs.sl }}" $TP_FLAGS $DIV_FLAG $REENTRY_FLAG $OUTLOOK_FLAG $FORCE_FLAG --track
           elif [ "${{ inputs.mode }}" = "tick" ]; then
-            ax-protocol $DRY_FLAG tick $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
+            python -m ax_protocol.cli $DRY_FLAG tick $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
           elif [ "${{ inputs.mode }}" = "next-prompt" ]; then
-            ax-protocol $DRY_FLAG next-prompt \
-              --direction "${{ inputs.direction }}" \
-              --zone-low "${{ inputs.zone_low }}" \
-              --zone-high "${{ inputs.zone_high }}" \
-              $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
+            python -m ax_protocol.cli $DRY_FLAG next-prompt --direction "${{ inputs.direction }}" --zone-low "${{ inputs.zone_low }}" --zone-high "${{ inputs.zone_high }}" $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
           elif [ "${{ inputs.mode }}" = "outlook" ]; then
             FORCE_SINGLE=""
-            [ "${{ inputs.force_outlook }}" = "true" ] && FORCE_SINGLE="--force"
-            ax-protocol $DRY_FLAG outlook $PRICE_FLAG $FORCE_SINGLE
+            if [ "${{ inputs.force_outlook }}" = "true" ]; then
+              FORCE_SINGLE="--force"
+            fi
+            python -m ax_protocol.cli $DRY_FLAG outlook $PRICE_FLAG $FORCE_SINGLE
           elif [ "${{ inputs.mode }}" = "check-calendar" ]; then
-            ax-protocol $DRY_FLAG check-calendar $PRICE_FLAG
+            python -m ax_protocol.cli $DRY_FLAG check-calendar $PRICE_FLAG
           elif [ "${{ inputs.mode }}" = "adjust" ]; then
-            ax-protocol $DRY_FLAG adjust $PRICE_FLAG
+            python -m ax_protocol.cli $DRY_FLAG adjust $PRICE_FLAG
           fi
 
       - name: Commit updated state files
