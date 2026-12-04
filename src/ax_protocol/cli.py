@@ -36,6 +36,7 @@ from .tracker import (
 
 DEFAULT_STATE_PATH = Path("config/outlook_state.json")
 DEFAULT_TRADES_PATH = Path("config/active_trades.json")
+DEFAULT_EXIT_RULE = "close 50% & move SL to BE at TP1; trail SL on 5M structure"
 
 
 def _load_json(path: Path, fallback: Dict[str, Any]) -> Dict[str, Any]:
@@ -99,6 +100,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_sig.add_argument("--tp2", type=float, default=None)
     p_sig.add_argument("--tp3", type=float, default=None)
     p_sig.add_argument("--tp4", type=float, default=None)
+    p_sig.add_argument("--exit-rule", default=DEFAULT_EXIT_RULE)
     p_sig.add_argument("--divergence", default="NONE")
     p_sig.add_argument("--adx-1h", type=float, default=20.0)
     p_sig.add_argument("--post-news-reentry", action="store_true")
@@ -272,6 +274,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             tp4=args.tp4,
         )
 
+        exit_rule_val = (
+            args.exit_rule
+            or str(updated_state.get("tp_structure_defaults", {}).get("exit_rule", "")).strip()
+            or DEFAULT_EXIT_RULE
+        )
+
         alert = SignalAlert(
             symbol="XAUUSD",
             direction=direction,
@@ -284,6 +292,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             tp2=tp2,
             tp3=tp3,
             tp4_open=tp4,
+            exit_rule=exit_rule_val,
             divergence=args.divergence.upper(),
             adx_1h=float(args.adx_1h),
             post_news_reentry=args.post_news_reentry,
