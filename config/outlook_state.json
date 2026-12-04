@@ -43,12 +43,6 @@
   },
   "blackout_windows_gmt": [
     {
-      "name": "US November 2026 Non-Farm Payrolls (NFP)",
-      "start": "2026-12-04T13:15:00Z",
-      "end": "2026-12-04T13:45:00Z",
-      "reentry_after": "2026-12-04T13:45:00Z"
-    },
-    {
       "name": "FOMC Rate Decision & Statement",
       "start": "2026-12-09T18:45:00Z",
       "end": "2026-12-09T19:45:00Z",
@@ -107,5 +101,5 @@
       3837.0
     ]
   },
-  "updated_at": "2026-12-04T19:25:11Z"
+  "updated_at": "2026-12-04T20:29:33Z"
 }
