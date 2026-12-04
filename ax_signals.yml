@@ -1,0 +1,185 @@
+name: A-X Regime Protocol XAUUSD Signals
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Action: signal, tick, next-prompt, outlook, check-calendar, or adjust"
+        required: true
+        default: "outlook"
+        type: choice
+        options:
+          - signal
+          - tick
+          - next-prompt
+          - outlook
+          - check-calendar
+          - adjust
+      direction:
+        description: "Trade direction (BUY or SELL)"
+        required: false
+        default: "BUY"
+      engine:
+        description: "Strategy engine (APEX_RUNNER or XHOOK)"
+        required: false
+        default: "APEX_RUNNER"
+      entry:
+        description: "Optional manual entry price (leave blank to fetch live market feed)"
+        required: false
+        default: ""
+      zone_low:
+        description: "Zone low price"
+        required: false
+        default: "3660.00"
+      zone_high:
+        description: "Zone high price"
+        required: false
+        default: "3663.00"
+      sl:
+        description: "Stop-loss price"
+        required: false
+        default: "3652.00"
+      tp1:
+        description: "Optional TP1 override (leave blank for auto structure level)"
+        required: false
+        default: ""
+      tp2:
+        description: "Optional TP2 override (leave blank for auto structure level)"
+        required: false
+        default: ""
+      tp3:
+        description: "Optional TP3 override (leave blank for auto structure level)"
+        required: false
+        default: ""
+      tp4:
+        description: "Optional TP4 / Open override (leave blank for auto runner level)"
+        required: false
+        default: ""
+      price:
+        description: "Optional manual price override (leave blank to fetch live market feed)"
+        required: false
+        default: ""
+      divergence:
+        description: "Optional divergence: BULL_DIV, BEAR_DIV, HIDDEN_BULL, HIDDEN_BEAR, or none"
+        required: false
+        default: "none"
+      post_news_reentry:
+        description: "Mark as post-news re-entry"
+        required: false
+        default: false
+        type: boolean
+      include_outlook:
+        description: "Attach chart-style snapshot automatically when warranted"
+        required: false
+        default: true
+        type: boolean
+      force_outlook:
+        description: "Force chart-style snapshot even in mid-range normal flow"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Dry run without calling Telegram API"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  run-ax-protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package
+        run: pip install -e .
+
+      - name: Execute A-X Regime Protocol
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOLDPRICE_API_KEY: ${{ secrets.GOLDPRICE_API_KEY }}
+          XAUUSD_FEED_URL: ${{ secrets.XAUUSD_FEED_URL }}
+          TELEGRAM_STICKER_ENTRY: ${{ secrets.TELEGRAM_STICKER_ENTRY }}
+          TELEGRAM_STICKER_NEXT: ${{ secrets.TELEGRAM_STICKER_NEXT }}
+          TELEGRAM_STICKER_ZONE: ${{ secrets.TELEGRAM_STICKER_ZONE }}
+          TELEGRAM_STICKER_TP1: ${{ secrets.TELEGRAM_STICKER_TP1 }}
+          TELEGRAM_STICKER_TP2: ${{ secrets.TELEGRAM_STICKER_TP2 }}
+          TELEGRAM_STICKER_TP3: ${{ secrets.TELEGRAM_STICKER_TP3 }}
+          TELEGRAM_STICKER_TP4: ${{ secrets.TELEGRAM_STICKER_TP4 }}
+          TELEGRAM_STICKER_SL: ${{ secrets.TELEGRAM_STICKER_SL }}
+          TELEGRAM_STICKER_OUTLOOK: ${{ secrets.TELEGRAM_STICKER_OUTLOOK }}
+        run: |
+          DRY_FLAG=""
+          [ "${{ inputs.dry_run }}" = "true" ] && DRY_FLAG="--dry-run"
+
+          OUTLOOK_FLAG=""
+          [ "${{ inputs.include_outlook }}" = "true" ] && OUTLOOK_FLAG="--include-outlook"
+
+          FORCE_FLAG=""
+          [ "${{ inputs.force_outlook }}" = "true" ] && FORCE_FLAG="--force-outlook"
+
+          PRICE_FLAG=""
+          [ -n "${{ inputs.price }}" ] && PRICE_FLAG="--price ${{ inputs.price }}"
+
+          ENTRY_FLAG=""
+          [ -n "${{ inputs.entry }}" ] && ENTRY_FLAG="--entry ${{ inputs.entry }}"
+
+          if [ "${{ inputs.mode }}" = "signal" ]; then
+            TP_FLAGS=""
+            [ -n "${{ inputs.tp1 }}" ] && TP_FLAGS="$TP_FLAGS --tp1 ${{ inputs.tp1 }}"
+            [ -n "${{ inputs.tp2 }}" ] && TP_FLAGS="$TP_FLAGS --tp2 ${{ inputs.tp2 }}"
+            [ -n "${{ inputs.tp3 }}" ] && TP_FLAGS="$TP_FLAGS --tp3 ${{ inputs.tp3 }}"
+            [ -n "${{ inputs.tp4 }}" ] && TP_FLAGS="$TP_FLAGS --tp4 ${{ inputs.tp4 }}"
+
+            DIV_FLAG=""
+            if [ "${{ inputs.divergence }}" != "none" ] && [ -n "${{ inputs.divergence }}" ]; then
+              DIV_FLAG="--divergence ${{ inputs.divergence }}"
+            fi
+            REENTRY_FLAG=""
+            if [ "${{ inputs.post_news_reentry }}" = "true" ]; then
+              REENTRY_FLAG="--post-news-reentry"
+            fi
+            ax-protocol $DRY_FLAG signal \
+              --direction "${{ inputs.direction }}" \
+              --engine "${{ inputs.engine }}" \
+              $ENTRY_FLAG \
+              --zone-low "${{ inputs.zone_low }}" \
+              --zone-high "${{ inputs.zone_high }}" \
+              --sl "${{ inputs.sl }}" \
+              $TP_FLAGS $DIV_FLAG $REENTRY_FLAG $OUTLOOK_FLAG $FORCE_FLAG --track
+          elif [ "${{ inputs.mode }}" = "tick" ]; then
+            ax-protocol $DRY_FLAG tick $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
+          elif [ "${{ inputs.mode }}" = "next-prompt" ]; then
+            ax-protocol $DRY_FLAG next-prompt \
+              --direction "${{ inputs.direction }}" \
+              --zone-low "${{ inputs.zone_low }}" \
+              --zone-high "${{ inputs.zone_high }}" \
+              $PRICE_FLAG $OUTLOOK_FLAG $FORCE_FLAG
+          elif [ "${{ inputs.mode }}" = "outlook" ]; then
+            FORCE_SINGLE=""
+            [ "${{ inputs.force_outlook }}" = "true" ] && FORCE_SINGLE="--force"
+            ax-protocol $DRY_FLAG outlook $PRICE_FLAG $FORCE_SINGLE
+          elif [ "${{ inputs.mode }}" = "check-calendar" ]; then
+            ax-protocol $DRY_FLAG check-calendar $PRICE_FLAG
+          elif [ "${{ inputs.mode }}" = "adjust" ]; then
+            ax-protocol $DRY_FLAG adjust $PRICE_FLAG
+          fi
+
+      - name: Commit updated state files
+        run: |
+          git config user.name "ax-protocol-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add config/active_trades.json config/outlook_state.json || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update XAUUSD market, outlook, and trade state"
+            git push
+          fi
