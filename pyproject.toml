@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ax-regime-protocol"
+version = "2.9.0"
+description = "A-X Regime Protocol XAUUSD Telegram signal bot with anti-overtrading guardrails, re-anchored levels, hardened market feed, and GitHub Actions workflow"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+]
+
+[project.scripts]
+ax-protocol = "ax_protocol.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
