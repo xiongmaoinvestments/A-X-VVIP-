@@ -17,7 +17,7 @@
       "tp1_hit": true,
       "tp2_hit": true,
       "tp3_hit": true,
-      "tp4_hit": false,
+      "tp4_hit": true,
       "sl_hit": false,
       "opened_at_gmt": "2026-12-04T19:25:11Z",
       "closed_at_gmt": null
