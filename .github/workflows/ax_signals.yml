@@ -100,10 +100,11 @@ jobs:
           python-version: "3.11"
 
       - name: Install package
-        run: pip install -e .
+        run: pip install requests
 
       - name: Execute A-X Regime Protocol
         env:
+        PYTHONPATH: "src"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GOLDPRICE_API_KEY: ${{ secrets.GOLDPRICE_API_KEY }}
@@ -148,7 +149,7 @@ jobs:
             if [ "${{ inputs.post_news_reentry }}" = "true" ]; then
               REENTRY_FLAG="--post-news-reentry"
             fi
-            ax-protocol $DRY_FLAG signal \
+            python -m ax_protocol.cli $DRY_FLAG signal \
               --direction "${{ inputs.direction }}" \
               --engine "${{ inputs.engine }}" \
               $ENTRY_FLAG \
