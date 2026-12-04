@@ -4,13 +4,14 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from .gatekeeper import evaluate_signal_gate
+from .gatekeeper import evaluate_signal
 from .market_feed import fetch_xauusd_price
-from .models import SignalAlert
+from .models import SignalAlert, TrackedTrade
 from .outlook_engine import (
     build_market_snapshot,
     check_news_window,
@@ -22,10 +23,16 @@ from .telegram_sender import (
     dispatch_with_sticker,
     format_market_snapshot,
     format_next_signal_prompt,
+    format_progress_alert,
     format_signal_message,
     format_status_notice,
 )
-from .tracker import create_tracked_trade, evaluate_active_trades
+from .tracker import (
+    evaluate_price_progress,
+    load_active_trades,
+    register_trade_from_signal,
+    save_active_trades,
+)
 
 DEFAULT_STATE_PATH = Path("config/outlook_state.json")
 DEFAULT_TRADES_PATH = Path("config/active_trades.json")
@@ -42,10 +49,13 @@ def _save_json(path: Path, data: Dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _resolve_price(explicit_price: Optional[float]) -> tuple[float, str]:
-    if explicit_price is not None:
-        return float(explicit_price), "manual"
-    return fetch_xauusd_price()
+def _resolve_price(
+    outlook_state: Dict[str, Any],
+    explicit_price: Optional[float],
+    dry_run: bool = False,
+) -> tuple[float, str]:
+    tick = fetch_xauusd_price(outlook_state, explicit_price=explicit_price, dry_run=dry_run)
+    return float(tick.price), str(tick.source)
 
 
 def _attach_outlook_if_needed(
@@ -90,6 +100,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_sig.add_argument("--tp3", type=float, default=None)
     p_sig.add_argument("--tp4", type=float, default=None)
     p_sig.add_argument("--divergence", default="NONE")
+    p_sig.add_argument("--adx-1h", type=float, default=20.0)
     p_sig.add_argument("--post-news-reentry", action="store_true")
     p_sig.add_argument("--include-outlook", action="store_true")
     p_sig.add_argument("--force-outlook", action="store_true")
@@ -125,15 +136,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     args = parser.parse_args(argv)
     now_gmt = datetime.now(timezone.utc)
+    now_iso = now_gmt.strftime("%Y-%m-%dT%H:%M:%SZ")
     state_path = Path(args.state_file)
     trades_path = Path(args.trades_file)
     photo_source = (args.photo or os.getenv("CHART_IMAGE_PATH", "")).strip()
 
     state = _load_json(state_path, {"key_levels": {"support": [], "resistance": []}, "blackout_windows_gmt": []})
-    trades_doc = _load_json(trades_path, {"trades": []})
+    existing_trades: List[TrackedTrade] = load_active_trades(trades_path)
 
     if args.command == "adjust":
-        obs_price, src = _resolve_price(args.price)
+        obs_price, src = _resolve_price(state, args.price, dry_run=args.dry_run)
         updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
         if not args.dry_run:
             _save_json(state_path, updated_state)
@@ -141,7 +153,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "check-calendar":
-        obs_price, src = _resolve_price(args.price)
+        obs_price, src = _resolve_price(state, args.price, dry_run=args.dry_run)
         updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
         if not args.dry_run and changes:
             _save_json(state_path, updated_state)
@@ -155,7 +167,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "outlook":
-        obs_price, src = _resolve_price(args.price)
+        obs_price, src = _resolve_price(state, args.price, dry_run=args.dry_run)
         updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
         if not args.dry_run and changes:
             _save_json(state_path, updated_state)
@@ -171,7 +183,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "next-prompt":
-        obs_price, src = _resolve_price(args.price)
+        obs_price, src = _resolve_price(state, args.price, dry_run=args.dry_run)
         updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
         if not args.dry_run and changes:
             _save_json(state_path, updated_state)
@@ -189,7 +201,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     if args.command == "tick":
-        obs_price, src = _resolve_price(args.price)
+        obs_price, src = _resolve_price(state, args.price, dry_run=args.dry_run)
         updated_state, changes = self_adjust_outlook_state(state, now_gmt=now_gmt, observed_price=obs_price)
         if not args.dry_run and changes:
             _save_json(state_path, updated_state)
@@ -201,15 +213,36 @@ def main(argv: Optional[list[str]] = None) -> int:
             dry_run=args.dry_run,
             photo_source=photo_source,
         )
-        updated_trades, events = evaluate_active_trades(
-            trades_doc.get("trades", []),
-            obs_price,
-            now_gmt=now_gmt,
-            dry_run=args.dry_run,
-        )
+        updated_trades: List[TrackedTrade] = []
+        dispatched_events: List[Dict[str, Any]] = []
+        for trade in existing_trades:
+            eval_trade, triggered = evaluate_price_progress(trade, obs_price, now_gmt=now_gmt)
+            updated_trades.append(eval_trade)
+            for kind in triggered:
+                alert_text = format_progress_alert(kind, eval_trade)
+                send_res = dispatch_with_sticker(kind, alert_text, dry_run=args.dry_run)
+                dispatched_events.append(
+                    {
+                        "trade_id": eval_trade.trade_id,
+                        "kind": kind,
+                        "text": alert_text,
+                        "result": send_res,
+                    }
+                )
         if not args.dry_run:
-            _save_json(trades_path, {"trades": updated_trades})
-        print(json.dumps({"ok": True, "price": obs_price, "source": src, "outlook": outlook_res, "events": events}, indent=2))
+            save_active_trades(trades_path, updated_trades)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "price": obs_price,
+                    "source": src,
+                    "outlook": outlook_res,
+                    "events": dispatched_events,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "signal":
@@ -219,24 +252,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not args.dry_run and changes:
             _save_json(state_path, updated_state)
 
-        snap = build_market_snapshot(entry_val, updated_state, now_gmt=now_gmt, source="signal")
-        chosen_engine = snap.recommended_engine if args.engine.upper() == "AUTO" else args.engine.upper()
-
-        decision = evaluate_signal_gate(
-            direction=direction,
-            engine=chosen_engine,
-            entry=entry_val,
-            zone_low=args.zone_low,
-            zone_high=args.zone_high,
-            sl=args.sl,
+        snap = build_market_snapshot(
+            entry_val,
+            updated_state,
             now_gmt=now_gmt,
-            outlook_state=updated_state,
-            active_trades=trades_doc.get("trades", []),
-            post_news_reentry=args.post_news_reentry,
+            adx_1h=float(args.adx_1h),
+            source="signal",
         )
-        if not decision.allowed:
-            print(json.dumps({"ok": False, "blocked": True, "reason": decision.reason}, indent=2))
-            return 2
+        chosen_engine = snap.recommended_engine if args.engine.upper() == "AUTO" else args.engine.upper()
 
         tp1, tp2, tp3, tp4 = resolve_structure_targets(
             direction=direction,
@@ -261,8 +284,21 @@ def main(argv: Optional[list[str]] = None) -> int:
             tp2=tp2,
             tp3=tp3,
             tp4_open=tp4,
-            divergence=args.divergence,
+            divergence=args.divergence.upper(),
+            adx_1h=float(args.adx_1h),
+            post_news_reentry=args.post_news_reentry,
+            timestamp_gmt=now_iso,
         )
+
+        allowed, reason, _ = evaluate_signal(
+            alert=alert,
+            outlook_state=updated_state,
+            now_gmt=now_gmt,
+            existing_trades=existing_trades,
+        )
+        if not allowed:
+            print(json.dumps({"ok": False, "blocked": True, "reason": reason}, indent=2))
+            return 2
 
         outlook_res = _attach_outlook_if_needed(
             snap,
@@ -276,11 +312,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         sig_res = dispatch_with_sticker("ENTRY", msg_text, dry_run=args.dry_run)
 
         if args.track:
-            tracked = create_tracked_trade(alert, now_gmt=now_gmt)
-            trades_list = list(trades_doc.get("trades", []))
-            trades_list.append(tracked.__dict__)
+            trade_id = f"AX-{now_gmt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
+            tracked = register_trade_from_signal(alert, trade_id=trade_id, opened_at_gmt=now_iso)
+            all_trades = list(existing_trades) + [tracked]
             if not args.dry_run:
-                _save_json(trades_path, {"trades": trades_list})
+                save_active_trades(trades_path, all_trades)
 
         print(json.dumps({"ok": True, "outlook": outlook_res, "signal": sig_res}, indent=2))
         return 0
