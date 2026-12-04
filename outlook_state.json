@@ -1,0 +1,109 @@
+{
+  "symbol": "XAUUSD",
+  "bias": "both",
+  "reference_price": 3675.0,
+  "macro_note": "Gold holding near $3,675 after rebounding from $3,600 support; soft labor signals aid bounces while dollar strength near 105, yields near 5%, and Dec 9 rate expectations keep overhead levels contested ahead of Friday's NFP.",
+  "max_trades_per_day": null,
+  "include_lot_size": false,
+  "post_news_reentry_enabled": true,
+  "post_news_cooldown_minutes": 20,
+  "zone_proximity_dollars": 12.0,
+  "anti_overtrading": {
+    "enabled": true,
+    "daily_trade_cap": null,
+    "min_seconds_between_signals": 900,
+    "max_consecutive_sl_per_day": 2,
+    "post_sl_cooldown_minutes": 30,
+    "post_news_reentry_cooldown_minutes": 20,
+    "block_duplicate_direction_within_minutes": 30,
+    "require_meaningful_price_move_dollars": 3.0
+  },
+  "market_feed": {
+    "enabled": true,
+    "provider": "auto",
+    "primary_url_template": "https://api.goldprice.dev/v1/spot/XAU-USD-SPOT",
+    "fallback_urls": [
+      "https://api.coinbase.com/v2/prices/PAXG-USD/spot"
+    ],
+    "cache_ttl_seconds": 30,
+    "timeout_seconds": 10
+  },
+  "self_adjust": {
+    "enabled": true,
+    "auto_seed_upcoming_events": true,
+    "auto_prune_expired_events": true,
+    "prune_after_hours": 6,
+    "auto_expand_levels": true,
+    "level_step_dollars": 25.0,
+    "max_levels_per_side": 6
+  },
+  "tp_structure_defaults": {
+    "runner_extension_dollars": 25.0,
+    "default_exit_rule": "close 50% & move SL to BE at TP1; trail SL on 5M structure; close before quiet window or invalidating 1H close"
+  },
+  "blackout_windows_gmt": [
+    {
+      "name": "US November 2026 Non-Farm Payrolls (NFP)",
+      "start": "2026-12-04T13:15:00Z",
+      "end": "2026-12-04T13:45:00Z",
+      "reentry_after": "2026-12-04T13:45:00Z"
+    },
+    {
+      "name": "FOMC Rate Decision & Statement",
+      "start": "2026-12-09T18:45:00Z",
+      "end": "2026-12-09T19:45:00Z",
+      "reentry_after": "2026-12-09T19:45:00Z"
+    },
+    {
+      "name": "US November 2026 CPI Release",
+      "start": "2026-12-10T13:15:00Z",
+      "end": "2026-12-10T13:45:00Z",
+      "reentry_after": "2026-12-10T13:45:00Z"
+    },
+    {
+      "name": "US December 2026 Non-Farm Payrolls (NFP)",
+      "start": "2027-01-08T13:15:00Z",
+      "end": "2027-01-08T13:45:00Z",
+      "reentry_after": "2027-01-08T13:45:00Z"
+    }
+  ],
+  "holiday_windows": [
+    {
+      "date": "2026-12-24",
+      "note": "Christmas Eve early close / thin liquidity"
+    },
+    {
+      "date": "2026-12-25",
+      "note": "Christmas Day holiday closure"
+    },
+    {
+      "date": "2026-12-28",
+      "note": "UK Boxing Day thin liquidity"
+    },
+    {
+      "date": "2026-12-31",
+      "note": "Year-end / New Year's Eve liquidity wind-down"
+    },
+    {
+      "date": "2027-01-01",
+      "note": "New Year's Day holiday"
+    }
+  ],
+  "key_levels": {
+    "support": [
+      3660.0,
+      3637.0,
+      3600.0,
+      3570.0
+    ],
+    "resistance": [
+      3691.0,
+      3720.0,
+      3750.0,
+      3780.0,
+      3800.0,
+      3837.0
+    ]
+  },
+  "updated_at": "2026-12-03T19:47:00Z"
+}
