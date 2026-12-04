@@ -21,6 +21,28 @@
       "sl_hit": false,
       "opened_at_gmt": "2026-12-04T09:17:10Z",
       "closed_at_gmt": null
+    },
+    {
+      "trade_id": "AX-1796377879",
+      "symbol": "XAUUSD",
+      "direction": "BUY",
+      "entry": 3638.41,
+      "zone_low": 3660.0,
+      "zone_high": 3663.0,
+      "sl": 3652.0,
+      "tp1": 3691.0,
+      "tp2": 3720.0,
+      "tp3": 3750.0,
+      "tp4_open": 3775.0,
+      "status": "ACTIVE",
+      "zone_tapped": false,
+      "tp1_hit": false,
+      "tp2_hit": false,
+      "tp3_hit": false,
+      "tp4_hit": false,
+      "sl_hit": false,
+      "opened_at_gmt": "2026-12-04T09:51:19Z",
+      "closed_at_gmt": null
     }
   ]
 }
