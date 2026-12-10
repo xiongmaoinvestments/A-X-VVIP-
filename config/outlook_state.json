@@ -43,12 +43,6 @@
   },
   "blackout_windows_gmt": [
     {
-      "name": "US November 2026 CPI Release",
-      "start": "2026-12-10T13:15:00Z",
-      "end": "2026-12-10T13:45:00Z",
-      "reentry_after": "2026-12-10T13:45:00Z"
-    },
-    {
       "name": "US December 2026 Non-Farm Payrolls (NFP)",
       "start": "2027-01-08T13:15:00Z",
       "end": "2027-01-08T13:45:00Z",
@@ -95,5 +89,5 @@
       3875.0
     ]
   },
-  "updated_at": "2026-12-10T17:59:22Z"
+  "updated_at": "2026-12-10T20:44:00Z"
 }
