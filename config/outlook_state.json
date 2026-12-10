@@ -43,12 +43,6 @@
   },
   "blackout_windows_gmt": [
     {
-      "name": "FOMC Rate Decision & Statement",
-      "start": "2026-12-09T18:45:00Z",
-      "end": "2026-12-09T19:45:00Z",
-      "reentry_after": "2026-12-09T19:45:00Z"
-    },
-    {
       "name": "US November 2026 CPI Release",
       "start": "2026-12-10T13:15:00Z",
       "end": "2026-12-10T13:45:00Z",
@@ -101,5 +95,5 @@
       3875.0
     ]
   },
-  "updated_at": "2026-12-09T22:15:59Z"
+  "updated_at": "2026-12-10T02:28:59Z"
 }
